@@ -25,7 +25,7 @@ What the testnet run establishes is that the port works on Stellar. It is not ev
 | --- | --- | --- |
 | `crates/policy-manager` | `PolicyManager` | Policy lifecycle (create, activate, claim, cancel, expire), per-farmer caps and per-organisation outstanding exposure. `create_policy` accepts drought cover only. |
 | `crates/payout-receiver` | `PayoutReceiver` | Verifies a PKP-signed determination, recomputes the index and re-derives the payout on-chain, enforces the replay guards, and records the obligation. The security crux of the system. |
-| `crates/settlement-adapter` | `SettlementAdapter` | The obligation ledger: one obligation per (PayoutReceiver, policy), `Owed → Funded → Settled`. Holds no tokens and makes no cross-contract calls. |
+| `crates/settlement-adapter` | `SettlementAdapter` | The obligation ledger: one obligation per (PayoutReceiver, policy), `Owed → Funded → Settled`. Holds no tokens. Its only cross-contract call is the bind-time handshake in `set_payout_receiver`, which refuses a candidate that cannot name this adapter as its `settlement_adapter` (509); the obligation path calls nothing. |
 | `crates/policy-nft` | `PolicyNft` | Policy certificate and ownership registry, soulbound while the policy is active (`token_id == policy_id`). |
 | `crates/shared` | — | Types, error codes, the role registry, cross-contract interfaces, the frozen determination encoders, the rdi-1.0 index recompute and the storage-rent policy. |
 | `crates/integration-tests` | — | All four contracts on one host environment, plus an `#[ignore]`d lane against the built WASM. |

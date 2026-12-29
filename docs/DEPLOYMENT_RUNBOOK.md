@@ -434,6 +434,21 @@ its existing obligations keep their own `payout_receiver` and stay markable. Obl
 keyed by (PayoutReceiver, policy id), so a new PayoutReceiver's policy ids never collide with
 the old one's.
 
+Three operational consequences of the bind-time handshake (509):
+
+- **The candidate must be a deployed contract exposing `settlement_adapter`.** An account is
+  refused. Once this adapter already has a receiver bound, the candidate must answer with
+  *this* adapter's address, so a replacement receiver has to be constructed against it.
+- **The candidate's instance and code entries are read**, so the bind must be simulated to
+  obtain its footprint, and a candidate whose entries are archived cannot be bound until it is
+  restored. Fail closed, but it means a bind can fail for a rent reason rather than a logic
+  one.
+- **The fast kill-switch changed.** Neutralising a compromised PayoutReceiver by binding an
+  inert address in one transaction no longer works: the decoy would itself have to be a
+  deployed contract naming this adapter. The designed stop is `PayoutReceiver.pause()`, which
+  halts new obligations at source; the adapter deliberately has no pause (it is not
+  value-bearing). Plan incident response around the pause, not around rebinding.
+
 **Storage rent: the keeper.** Soroban charges rent up front for every TTL extension. The
 contracts used to extend every entry, instance and code to the network maximum (~180 days)
 on every touch, so the first ordinary call to each contract paid ~173 days of code rent

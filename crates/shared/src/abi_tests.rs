@@ -108,6 +108,7 @@ fn adapter_error_codes() {
         (AdapterError::InvalidReference, 506),
         (AdapterError::InvalidPayoutReceiver, 507),
         (AdapterError::CounterOverflow, 508),
+        (AdapterError::PayoutReceiverNotBound, 509),
     ];
     for (e, n) in codes {
         assert_eq!(e as u32, n, "{:?}", e);

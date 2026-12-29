@@ -156,4 +156,9 @@ pub enum AdapterError {
     /// The obligation id or an org's obligation count would overflow (unreachable in
     /// practice; replaces a bare panic).
     CounterOverflow = 508,
+    /// `set_payout_receiver` with an address that does not name this adapter as its
+    /// `settlement_adapter` — an account, a non-PayoutReceiver contract, or a PayoutReceiver
+    /// bound to a different adapter. Mirrors `SettlementAdapterNotBound` (328) on the
+    /// PayoutReceiver side.
+    PayoutReceiverNotBound = 509,
 }

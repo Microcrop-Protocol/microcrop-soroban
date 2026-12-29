@@ -310,6 +310,11 @@ impl PayoutReceiver {
     }
 
     /// The SettlementAdapter this contract records obligations in.
+    ///
+    /// CROSS-CONTRACT ABI — `SettlementAdapter::set_payout_receiver` calls this for its
+    /// bind-time handshake through `IPayoutReceiver` (`shared/src/interfaces.rs`). Renaming
+    /// or retyping it makes every future bind fail `PayoutReceiverNotBound` (509) with no
+    /// hint why. Keep the two in lockstep.
     pub fn settlement_adapter(env: Env) -> Address {
         Self::siblings(&env).0
     }

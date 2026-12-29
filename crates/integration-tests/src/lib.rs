@@ -468,8 +468,19 @@ fn adapter_not_bound_reverts_atomically_then_succeeds_after_binding() {
     );
     w.assert_nothing_owed(policy_id);
 
-    // Bound to another receiver: still refused, still nothing persists.
-    let other = Address::generate(&w.env);
+    // Bound to another receiver: still refused, still nothing persists. The stand-in is a
+    // second real PayoutReceiver, not a generated account: since the bind-time handshake
+    // (AdapterError::PayoutReceiverNotBound, 509) the adapter refuses to bind an address that
+    // cannot answer `settlement_adapter`, which is what stopped Admin binding an account it
+    // controls and recording fabricated obligations from it.
+    let other = w.env.register(
+        PayoutReceiver,
+        (
+            w.adapter.address.clone(),
+            w.pm.address.clone(),
+            w.admin.clone(),
+        ),
+    );
     w.adapter.set_payout_receiver(&w.admin, &other);
     assert_eq!(
         w.try_submit(&d, &sig, recid),
