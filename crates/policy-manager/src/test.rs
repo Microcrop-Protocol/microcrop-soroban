@@ -4,9 +4,11 @@
 //! validation revert, the combined open-policy cap, role enforcement, per-org exposure
 //! accounting, cancel/expire transitions, the claim-limit guard, and year rollover.
 
+extern crate std;
+
 use soroban_sdk::{
-    testutils::{Address as _, Ledger as _},
-    Address, Env, Error, String,
+    testutils::{Address as _, Events as _, Ledger as _},
+    Address, Env, Error, Event as _, String,
 };
 
 use microcrop_shared::{
@@ -15,9 +17,9 @@ use microcrop_shared::{
 };
 
 use crate::{
-    PolicyManager, PolicyManagerClient, CLAIM_WINDOW_SECS, MAX_ACTIVE_POLICIES_PER_FARMER,
-    MAX_PAGE_SIZE, MAX_SUM_INSURED, MIN_DROUGHT_DURATION_DAYS, MIN_DURATION_DAYS, MIN_SUM_INSURED,
-    SECONDS_PER_DAY,
+    PolicyManager, PolicyManagerClient, RoleGranted, RoleRevoked, CLAIM_WINDOW_SECS,
+    MAX_ACTIVE_POLICIES_PER_FARMER, MAX_PAGE_SIZE, MAX_SUM_INSURED, MIN_DROUGHT_DURATION_DAYS,
+    MIN_DURATION_DAYS, MIN_SUM_INSURED, SECONDS_PER_DAY,
 };
 
 /// Insured plot near Nairobi, degrees x 1e6.
@@ -1366,4 +1368,41 @@ fn drought_cover_is_sold() {
         CoverageType::Drought
     );
     assert_eq!(c.client.get_total_policies(), 1);
+}
+
+// ============ role-change observability ============
+
+/// A role grant is a privilege change on the money path. Before this, PolicyManager emitted
+/// nothing on `grant_role`/`revoke_role`, so a key compromise that quietly granted itself
+/// `Role::Oracle` — which can drive any ACTIVE policy to Claimed irreversibly — produced no
+/// event to alarm on. Detection required polling `has_role` for an address you already suspect.
+#[test]
+fn role_grants_and_revocations_emit_events() {
+    let ctx = setup();
+    let who = Address::generate(&ctx.env);
+    let id = ctx.client.address.clone();
+
+    ctx.client.grant_role(&ctx.admin, &Role::Oracle, &who);
+    assert_eq!(
+        ctx.env.events().all(),
+        std::vec![RoleGranted {
+            role: Role::Oracle,
+            who: who.clone(),
+            by: ctx.admin.clone(),
+        }
+        .to_xdr(&ctx.env, &id)]
+    );
+    assert!(ctx.client.has_role(&Role::Oracle, &who));
+
+    ctx.client.revoke_role(&ctx.admin, &Role::Oracle, &who);
+    assert_eq!(
+        ctx.env.events().all(),
+        std::vec![RoleRevoked {
+            role: Role::Oracle,
+            who: who.clone(),
+            by: ctx.admin.clone(),
+        }
+        .to_xdr(&ctx.env, &id)]
+    );
+    assert!(!ctx.client.has_role(&Role::Oracle, &who));
 }

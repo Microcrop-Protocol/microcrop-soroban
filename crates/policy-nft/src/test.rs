@@ -3,14 +3,19 @@
 //! (MINTER_ROLE on mint, NotPolicyManager on status update, InvalidPolicyId,
 //! PolicyAlreadyMinted, PolicyNotFound).
 
-use soroban_sdk::{testutils::Address as _, Address, Env, String};
+extern crate std;
+
+use soroban_sdk::{
+    testutils::{Address as _, Events as _},
+    Address, Env, Event as _, String,
+};
 
 use microcrop_shared::{
     errors::{CommonError, NftError},
     types::{CoverageType, Role},
 };
 
-use crate::{PolicyNft, PolicyNftClient};
+use crate::{PolicyNft, PolicyNftClient, RoleGranted, RoleRevoked};
 
 struct Fixture<'a> {
     env: Env,
@@ -405,4 +410,38 @@ mod rent {
         f.client.extend_policy_ttl(&9);
         assert_eq!(inst(), USER_TARGET_LEDGERS);
     }
+}
+
+// ============ role-change observability ============
+
+/// PolicyNft emitted nothing on `grant_role`/`revoke_role`, so a silently granted
+/// `Role::Minter` — which can mint a certificate against any policy id — was invisible.
+#[test]
+fn role_grants_and_revocations_emit_events() {
+    let f = setup();
+    let who = Address::generate(&f.env);
+    let id = f.client.address.clone();
+
+    f.client.grant_role(&f.admin, &Role::Minter, &who);
+    assert_eq!(
+        f.env.events().all(),
+        std::vec![RoleGranted {
+            role: Role::Minter,
+            who: who.clone(),
+            by: f.admin.clone(),
+        }
+        .to_xdr(&f.env, &id)]
+    );
+
+    f.client.revoke_role(&f.admin, &Role::Minter, &who);
+    assert_eq!(
+        f.env.events().all(),
+        std::vec![RoleRevoked {
+            role: Role::Minter,
+            who: who.clone(),
+            by: f.admin.clone(),
+        }
+        .to_xdr(&f.env, &id)]
+    );
+    assert!(!f.client.has_role(&Role::Minter, &who));
 }

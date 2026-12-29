@@ -40,8 +40,8 @@
 extern crate std;
 
 use soroban_sdk::{
-    testutils::{Address as _, Ledger as _, MockAuth, MockAuthInvoke},
-    Address, BytesN, Env, IntoVal, String,
+    testutils::{Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke},
+    Address, BytesN, Env, Event as _, IntoVal, String,
 };
 
 use k256::ecdsa::SigningKey;
@@ -55,10 +55,12 @@ use microcrop_shared::{
     },
 };
 
-use microcrop_payout_receiver::{PayoutReceiver, PayoutReceiverClient};
-use microcrop_policy_manager::{PolicyManager, PolicyManagerClient};
+use microcrop_payout_receiver::{PayoutReceiver, PayoutReceiverClient, Upgraded as PrUpgraded};
+use microcrop_policy_manager::{PolicyManager, PolicyManagerClient, Upgraded as PmUpgraded};
 use microcrop_policy_nft::{PolicyNft, PolicyNftClient};
-use microcrop_settlement_adapter::{SettlementAdapter, SettlementAdapterClient};
+use microcrop_settlement_adapter::{
+    SettlementAdapter, SettlementAdapterClient, Upgraded as AdapterUpgraded,
+};
 
 // ============ Fixed test parameters ============
 
@@ -1059,14 +1061,38 @@ fn wasm_lane_full_flow() {
             0 => {
                 assert!(adapter.try_upgrade(&stranger, &hash).is_err());
                 adapter.upgrade(&admin, &hash);
+                assert_eq!(
+                    env.events().all(),
+                    std::vec![AdapterUpgraded {
+                        by: admin.clone(),
+                        new_wasm_hash: hash.clone(),
+                    }
+                    .to_xdr(&env, &adapter.address)]
+                );
             }
             1 => {
                 assert!(pr.try_upgrade(&stranger, &hash).is_err());
                 pr.upgrade(&admin, &hash);
+                assert_eq!(
+                    env.events().all(),
+                    std::vec![PrUpgraded {
+                        by: admin.clone(),
+                        new_wasm_hash: hash.clone(),
+                    }
+                    .to_xdr(&env, &pr.address)]
+                );
             }
             _ => {
                 assert!(pm.try_upgrade(&stranger, &hash).is_err());
                 pm.upgrade(&admin, &hash);
+                assert_eq!(
+                    env.events().all(),
+                    std::vec![PmUpgraded {
+                        by: admin.clone(),
+                        new_wasm_hash: hash.clone(),
+                    }
+                    .to_xdr(&env, &pm.address)]
+                );
             }
         }
     }

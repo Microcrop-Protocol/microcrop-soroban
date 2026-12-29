@@ -32,8 +32,9 @@ use microcrop_shared::{
 };
 
 use crate::{
-    DamageReportReceived, DeterminationVerified, ObligationRequested, PausedError, PayoutReceiver,
-    PayoutReceiverClient, SettlementAdapterUpdated,
+    DamageReportReceived, DeterminationVerified, NetworkDomainSet, ObligationRequested, Paused,
+    PausedError, PayoutReceiver, PayoutReceiverClient, RoleGranted, RoleRevoked,
+    SettlementAdapterUpdated, Unpaused,
 };
 
 // ============ Mock sibling contracts ============
@@ -1213,4 +1214,80 @@ fn upgrade_is_refused_to_non_upgraders_and_without_a_signature() {
         ),
         other => panic!("expected a missing-auth host error, got {:?}", other),
     }
+}
+
+// ============ role, pause and domain observability ============
+
+/// PayoutReceiver emitted nothing on `grant_role`/`revoke_role`, `pause`/`unpause` or
+/// `set_network_domain`. All three are privilege or determination-path changes on the contract
+/// the README calls "the security crux of the system": a silently granted `Role::Relayer` can
+/// submit determinations, a pause halts the money path, and changing the network domain
+/// invalidates every signature the off-chain PKP produces against the old value.
+#[test]
+fn role_grants_and_revocations_emit_events() {
+    let f = setup();
+    let who = Address::generate(&f.env);
+
+    f.client.grant_role(&f.admin, &Role::Relayer, &who);
+    assert_eq!(
+        f.env.events().all(),
+        std::vec![RoleGranted {
+            role: Role::Relayer,
+            who: who.clone(),
+            by: f.admin.clone(),
+        }
+        .to_xdr(&f.env, &f.pr_addr)]
+    );
+
+    f.client.revoke_role(&f.admin, &Role::Relayer, &who);
+    assert_eq!(
+        f.env.events().all(),
+        std::vec![RoleRevoked {
+            role: Role::Relayer,
+            who: who.clone(),
+            by: f.admin.clone(),
+        }
+        .to_xdr(&f.env, &f.pr_addr)]
+    );
+    assert!(!f.client.has_role(&Role::Relayer, &who));
+}
+
+#[test]
+fn pause_and_unpause_emit_events() {
+    let f = setup();
+
+    f.client.pause(&f.admin);
+    assert_eq!(
+        f.env.events().all(),
+        std::vec![Paused {
+            by: f.admin.clone()
+        }
+        .to_xdr(&f.env, &f.pr_addr)]
+    );
+
+    f.client.unpause(&f.admin);
+    assert_eq!(
+        f.env.events().all(),
+        std::vec![Unpaused {
+            by: f.admin.clone()
+        }
+        .to_xdr(&f.env, &f.pr_addr)]
+    );
+}
+
+#[test]
+fn setting_the_network_domain_emits_the_previous_value() {
+    let f = setup();
+    let next = BytesN::from_array(&f.env, &[9u8; 32]);
+
+    // setup() has already bound a domain, so `previous` is Some.
+    f.client.set_network_domain(&f.admin, &next);
+    assert_eq!(
+        f.env.events().all(),
+        std::vec![NetworkDomainSet {
+            previous: Some(f.domain.clone()),
+            domain: next.clone(),
+        }
+        .to_xdr(&f.env, &f.pr_addr)]
+    );
 }

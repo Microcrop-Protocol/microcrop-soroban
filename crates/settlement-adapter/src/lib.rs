@@ -166,6 +166,15 @@ pub enum DataKey {
     OrgObligationAt(Address, u32),
 }
 
+/// `by` replaced this contract's WASM. The most powerful operation there is: it can change
+/// every rule the other events describe, so it must leave a mark of its own.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Upgraded {
+    pub by: Address,
+    pub new_wasm_hash: BytesN<32>,
+}
+
 #[contract]
 pub struct SettlementAdapter;
 
@@ -274,7 +283,13 @@ impl SettlementAdapter {
     /// Replace this contract's WASM (UPGRADER only).
     pub fn upgrade(env: Env, caller: Address, new_wasm_hash: BytesN<32>) {
         roles::require_role(&env, &caller, Role::Upgrader);
-        env.deployer().update_current_contract_wasm(new_wasm_hash);
+        env.deployer()
+            .update_current_contract_wasm(new_wasm_hash.clone());
+        Upgraded {
+            by: caller,
+            new_wasm_hash,
+        }
+        .publish(&env);
     }
 
     // ---- obligations ----

@@ -232,6 +232,64 @@ pub enum DataKey {
     MethodologyEnabled(MethodologyKind),
 }
 
+/// `by` granted `role` to `who`. A role grant is a privilege change on the money path, so it
+/// must be observable without polling `has_role` for an address you already suspect. Mirrors
+/// `SettlementAdapter`, which has emitted these since it shipped.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RoleGranted {
+    #[topic]
+    pub role: Role,
+    #[topic]
+    pub who: Address,
+    pub by: Address,
+}
+
+/// `by` revoked `role` from `who`.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RoleRevoked {
+    #[topic]
+    pub role: Role,
+    #[topic]
+    pub who: Address,
+    pub by: Address,
+}
+
+/// The money path was halted by `by`. Nothing new verifies or records while paused.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Paused {
+    pub by: Address,
+}
+
+/// The money path was resumed by `by`.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Unpaused {
+    pub by: Address,
+}
+
+/// The network domain — `sha256(network passphrase)`, which stands in for `block.chainid` in
+/// the signed preimage — was set or changed. Changing it invalidates every signature the
+/// off-chain PKP produces against the old value, so it is a determination-path event, not
+/// configuration trivia. `previous` is `None` on the first set.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NetworkDomainSet {
+    pub previous: Option<BytesN<32>>,
+    pub domain: BytesN<32>,
+}
+
+/// `by` replaced this contract's WASM. The most powerful operation there is: it can change
+/// every rule the other events describe, so it must leave a mark of its own.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Upgraded {
+    pub by: Address,
+    pub new_wasm_hash: BytesN<32>,
+}
+
 #[contract]
 pub struct PayoutReceiver;
 
@@ -274,9 +332,10 @@ impl PayoutReceiver {
     /// The off-chain Lit PKP signer MUST use the same 32-byte value.
     pub fn set_network_domain(env: Env, caller: Address, domain: BytesN<32>) {
         roles::require_role(&env, &caller, Role::Admin);
-        env.storage()
-            .instance()
-            .set(&DataKey::NetworkDomain, &domain);
+        let s = env.storage().instance();
+        let previous: Option<BytesN<32>> = s.get(&DataKey::NetworkDomain);
+        s.set(&DataKey::NetworkDomain, &domain);
+        NetworkDomainSet { previous, domain }.publish(&env);
     }
 
     /// Replace the SettlementAdapter (ADMIN). The new adapter must already be bound to this
@@ -323,12 +382,24 @@ impl PayoutReceiver {
     pub fn grant_role(env: Env, caller: Address, role: Role, who: Address) {
         roles::require_role(&env, &caller, Role::Admin);
         roles::grant_role(&env, role, &who);
+        RoleGranted {
+            role,
+            who,
+            by: caller,
+        }
+        .publish(&env);
     }
 
     /// Revoke a role (ADMIN only).
     pub fn revoke_role(env: Env, caller: Address, role: Role, who: Address) {
         roles::require_role(&env, &caller, Role::Admin);
         roles::revoke_role(&env, role, &who);
+        RoleRevoked {
+            role,
+            who,
+            by: caller,
+        }
+        .publish(&env);
     }
 
     /// True if `who` holds `role` in this contract. READ-ONLY view, no auth required.
@@ -346,19 +417,27 @@ impl PayoutReceiver {
     /// Port of the UUPS `_authorizeUpgrade` path (UPGRADER only).
     pub fn upgrade(env: Env, caller: Address, new_wasm_hash: BytesN<32>) {
         roles::require_role(&env, &caller, Role::Upgrader);
-        env.deployer().update_current_contract_wasm(new_wasm_hash);
+        env.deployer()
+            .update_current_contract_wasm(new_wasm_hash.clone());
+        Upgraded {
+            by: caller,
+            new_wasm_hash,
+        }
+        .publish(&env);
     }
 
     /// Port of `pause` (ADMIN).
     pub fn pause(env: Env, caller: Address) {
         roles::require_role(&env, &caller, Role::Admin);
         env.storage().instance().set(&DataKey::Paused, &true);
+        Paused { by: caller }.publish(&env);
     }
 
     /// Port of `unpause` (ADMIN).
     pub fn unpause(env: Env, caller: Address) {
         roles::require_role(&env, &caller, Role::Admin);
         env.storage().instance().set(&DataKey::Paused, &false);
+        Unpaused { by: caller }.publish(&env);
     }
 
     // ---- methodology allow-list ----
