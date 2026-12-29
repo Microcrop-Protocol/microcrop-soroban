@@ -32,8 +32,9 @@ use microcrop_shared::{
 };
 
 use crate::{
-    DamageReportReceived, DeterminationVerified, ObligationRequested, PausedError, PayoutReceiver,
-    PayoutReceiverClient, SettlementAdapterUpdated,
+    DamageReportReceived, DeterminationVerified, NetworkDomainSet, ObligationRequested, Paused,
+    PausedError, PayoutReceiver, PayoutReceiverClient, RoleGranted, RoleRevoked,
+    SettlementAdapterUpdated, Unpaused,
 };
 
 // ============ Mock sibling contracts ============
@@ -1213,4 +1214,114 @@ fn upgrade_is_refused_to_non_upgraders_and_without_a_signature() {
         ),
         other => panic!("expected a missing-auth host error, got {:?}", other),
     }
+}
+
+// ============ role, pause and domain observability ============
+
+/// Only the LAST top-level invocation's events reach the committed snapshot, and those
+/// snapshots are this repo's only real wire-format pin — the in-test `to_xdr` comparison is
+/// tautological, since both sides derive from the same struct. So grant and revoke get one
+/// test each, every test ending on the call that emits, and the state post-condition sits
+/// mid-test where it cannot clear the buffer.
+#[test]
+fn a_role_grant_emits_an_event() {
+    let f = setup();
+    let who = Address::generate(&f.env);
+    f.client.grant_role(&f.admin, &Role::Relayer, &who);
+    assert_eq!(
+        f.env.events().all(),
+        std::vec![RoleGranted {
+            role: Role::Relayer,
+            who: who.clone(),
+            by: f.admin.clone(),
+        }
+        .to_xdr(&f.env, &f.pr_addr)]
+    );
+}
+
+#[test]
+fn a_role_revocation_emits_an_event_and_removes_the_role() {
+    let f = setup();
+    let who = Address::generate(&f.env);
+    f.client.grant_role(&f.admin, &Role::Relayer, &who);
+    assert!(f.client.has_role(&Role::Relayer, &who));
+
+    f.client.revoke_role(&f.admin, &Role::Relayer, &who);
+    assert_eq!(
+        f.env.events().all(),
+        std::vec![RoleRevoked {
+            role: Role::Relayer,
+            who: who.clone(),
+            by: f.admin.clone(),
+        }
+        .to_xdr(&f.env, &f.pr_addr)]
+    );
+}
+
+#[test]
+fn pause_and_unpause_emit_events() {
+    let f = setup();
+
+    f.client.pause(&f.admin);
+    assert_eq!(
+        f.env.events().all(),
+        std::vec![Paused {
+            by: f.admin.clone()
+        }
+        .to_xdr(&f.env, &f.pr_addr)]
+    );
+
+    f.client.unpause(&f.admin);
+    assert_eq!(
+        f.env.events().all(),
+        std::vec![Unpaused {
+            by: f.admin.clone()
+        }
+        .to_xdr(&f.env, &f.pr_addr)]
+    );
+}
+
+/// The branch production hits FIRST: the constructor never sets a domain, so Admin's first
+/// `set_network_domain` on a fresh deployment emits `previous: None`. The backend's first-ever
+/// decode of this event therefore sees `ScVal::Void` where every later one sees bytes.
+#[test]
+fn the_first_network_domain_set_has_no_previous_value() {
+    let f = setup();
+    let fresh = f.env.register(
+        PayoutReceiver,
+        (
+            f.adapter.address.clone(),
+            f.pm.address.clone(),
+            f.admin.clone(),
+        ),
+    );
+    let fresh_c = PayoutReceiverClient::new(&f.env, &fresh);
+    let domain = BytesN::from_array(&f.env, &[4u8; 32]);
+
+    fresh_c.set_network_domain(&f.admin, &domain);
+    assert_eq!(
+        f.env.events().all(),
+        std::vec![NetworkDomainSet {
+            previous: None,
+            domain: domain.clone(),
+        }
+        .to_xdr(&f.env, &fresh)]
+    );
+}
+
+#[test]
+fn setting_the_network_domain_emits_the_previous_value() {
+    let f = setup();
+    let next = BytesN::from_array(&f.env, &[9u8; 32]);
+
+    // setup() has already bound a domain, so `previous` is Some.
+    f.client.set_network_domain(&f.admin, &next);
+    assert_eq!(
+        f.env.events().all(),
+        std::vec![NetworkDomainSet {
+            previous: Some(f.domain.clone()),
+            domain: next.clone(),
+        }
+        .to_xdr(&f.env, &f.pr_addr)]
+    );
 }

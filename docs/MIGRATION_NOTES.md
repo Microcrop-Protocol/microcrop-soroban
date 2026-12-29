@@ -748,11 +748,21 @@ partner payment needs a real payout.
    compares the on-chain hash with the attested asset. No release has been cut yet, so the
    workflow has not run on this repo. Residual: the reusable workflow's own actions are on
    mutable tags (runbook, *Cutting a release*).
-2. Auditable state changes without events: the adapter's `grant_role` / `revoke_role` now
-   emit `RoleGranted` / `RoleRevoked` (Funder is its most powerful grant). Still silent in
-   PolicyManager, PayoutReceiver and PolicyNft: `grant_role`, `revoke_role`,
-   `set_network_domain`, `pause`, `unpause`, `upgrade`. Fix in `shared/roles.rs` plus the
-   setters, as a follow-up.
+2. Auditable state changes without events: CLOSED (2026-12-29). `grant_role` and
+   `revoke_role` emit `RoleGranted` / `RoleRevoked` in all four contracts; `pause` / `unpause`
+   emit `Paused` / `Unpaused` and `set_network_domain` emits `NetworkDomainSet` (carrying the
+   previous value, since changing it invalidates every signature the PKP produces against the
+   old one) on PayoutReceiver; `upgrade` emits `Upgraded` with the new WASM hash on all three
+   upgradeable contracts. PolicyNft has no `pause` and no `upgrade`. The events are declared
+   per contract rather than in `shared/roles.rs`, for two reasons that are NOT "a shared helper
+   cannot publish" — it can: `#[contractevent]` topics are `[snake_case(struct name), #[topic]
+   fields…]` with no contract namespace, and `publish` attributes the event to whichever
+   contract is executing, so a helper inlined into the caller would emit correctly. The real
+   reasons are that the spec entry is a `#[link_section = "contractspecv0"]` static emitted in
+   the DECLARING crate, so declaring in `shared` would make each contract's embedded spec
+   depend on linker retention of a static from an rlib; and the four contracts do not have a
+   uniform set (PolicyNft has no `pause`, no `upgrade` and no Upgrader), so one helper would
+   misrepresent them.
 3. `upgrade` refusal tests exist for PolicyManager, PayoutReceiver and the adapter. The
    happy path is covered only by the `#[ignore]`d `wasm_lane_full_flow`: the Upgrader swaps
    each of the three to a different WASM hash (the unoptimized build of the same code) and

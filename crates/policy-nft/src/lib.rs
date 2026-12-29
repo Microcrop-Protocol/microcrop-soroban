@@ -129,6 +129,30 @@ pub struct Transfer {
     pub token_id: u64,
 }
 
+/// `by` granted `role` to `who`. A role grant is a privilege change on the money path, so it
+/// must be observable without polling `has_role` for an address you already suspect. Mirrors
+/// `SettlementAdapter`, which has emitted these since it shipped.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RoleGranted {
+    #[topic]
+    pub role: Role,
+    #[topic]
+    pub who: Address,
+    pub by: Address,
+}
+
+/// `by` revoked `role` from `who`.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RoleRevoked {
+    #[topic]
+    pub role: Role,
+    #[topic]
+    pub who: Address,
+    pub by: Address,
+}
+
 #[contract]
 pub struct PolicyNft;
 
@@ -166,12 +190,24 @@ impl PolicyNft {
     pub fn grant_role(env: Env, caller: Address, role: Role, who: Address) {
         roles::require_role(&env, &caller, Role::Admin);
         roles::grant_role(&env, role, &who);
+        RoleGranted {
+            role,
+            who,
+            by: caller,
+        }
+        .publish(&env);
     }
 
     /// Revoke a role (ADMIN only). Mirrors AccessControl `revokeRole`.
     pub fn revoke_role(env: Env, caller: Address, role: Role, who: Address) {
         roles::require_role(&env, &caller, Role::Admin);
         roles::revoke_role(&env, role, &who);
+        RoleRevoked {
+            role,
+            who,
+            by: caller,
+        }
+        .publish(&env);
     }
 
     /// True if `who` holds `role` in this contract. READ-ONLY view, no auth required.

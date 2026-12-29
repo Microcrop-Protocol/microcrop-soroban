@@ -63,6 +63,25 @@ Treasury-era deployment; `deploy.sh` refuses it (`--state-dir` for a fresh one).
 > by a reference hash of the off-chain payment record, not proof that money moved
 > (MIGRATION_NOTES §11).
 
+> **Alerting on privilege events: they report a CALL, not a state change.** Every contract now
+> emits `RoleGranted` / `RoleRevoked`, `Paused` / `Unpaused`, `NetworkDomainSet` and `Upgraded`,
+> but the underlying setters are not conditional: revoking a role nobody holds still emits
+> `RoleRevoked`, pausing twice emits `Paused` twice, and re-granting a held role emits a second
+> `RoleGranted`. Alert on "an Admin key issued a privileged call" and reconcile against
+> `has_role`; do not read an event as proof that privilege changed, or an attacker can bury one
+> real grant under a hundred no-op revocations.
+>
+> **The genesis grants are not in the event stream.** Each constructor grants Admin (and
+> Upgrader, except PolicyNft) before any event machinery exists, so an indexer that reconstructs
+> role holders from events alone will conclude nobody holds them. The founding grants come from
+> the deploy transaction and `deployments/*.json`, not from `RoleGranted`.
+
+> **A WASM swap produces TWO records.** The host emits its own system event `executable_update`
+> carrying old → new executable, and the contract now emits `Upgraded` carrying the actor and the
+> new hash. The chain was never wholly silent on an upgrade; what was missing was *who*. Expect
+> both when indexing, and note that `Events::all()` in the test suite filters to contract events,
+> which is why the tests assert one.
+
 > **`AUTHORIZED_SIGNER_PUBKEY` is a public KEY, not an Ethereum address.** The contract
 > recovers a pubkey from the signature and compares it to this value, so passing
 > `0x53fd0ad7…` silently fails every signature check. The script rejects anything that is not

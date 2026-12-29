@@ -3,14 +3,19 @@
 //! (MINTER_ROLE on mint, NotPolicyManager on status update, InvalidPolicyId,
 //! PolicyAlreadyMinted, PolicyNotFound).
 
-use soroban_sdk::{testutils::Address as _, Address, Env, String};
+extern crate std;
+
+use soroban_sdk::{
+    testutils::{Address as _, Events as _},
+    Address, Env, Event as _, String,
+};
 
 use microcrop_shared::{
     errors::{CommonError, NftError},
     types::{CoverageType, Role},
 };
 
-use crate::{PolicyNft, PolicyNftClient};
+use crate::{PolicyNft, PolicyNftClient, RoleGranted, RoleRevoked};
 
 struct Fixture<'a> {
     env: Env,
@@ -405,4 +410,46 @@ mod rent {
         f.client.extend_policy_ttl(&9);
         assert_eq!(inst(), USER_TARGET_LEDGERS);
     }
+}
+
+// ============ role-change observability ============
+
+/// Only the LAST top-level invocation's events reach the committed snapshot, and those
+/// snapshots are this repo's only real wire-format pin — the in-test `to_xdr` comparison is
+/// tautological, since both sides derive from the same struct. So grant and revoke get one
+/// test each, every test ending on the call that emits, and the state post-condition sits
+/// mid-test where it cannot clear the buffer.
+#[test]
+fn a_role_grant_emits_an_event() {
+    let f = setup();
+    let who = Address::generate(&f.env);
+    f.client.grant_role(&f.admin, &Role::Minter, &who);
+    assert_eq!(
+        f.env.events().all(),
+        std::vec![RoleGranted {
+            role: Role::Minter,
+            who: who.clone(),
+            by: f.admin.clone(),
+        }
+        .to_xdr(&f.env, &f.client.address)]
+    );
+}
+
+#[test]
+fn a_role_revocation_emits_an_event_and_removes_the_role() {
+    let f = setup();
+    let who = Address::generate(&f.env);
+    f.client.grant_role(&f.admin, &Role::Minter, &who);
+    assert!(f.client.has_role(&Role::Minter, &who));
+
+    f.client.revoke_role(&f.admin, &Role::Minter, &who);
+    assert_eq!(
+        f.env.events().all(),
+        std::vec![RoleRevoked {
+            role: Role::Minter,
+            who: who.clone(),
+            by: f.admin.clone(),
+        }
+        .to_xdr(&f.env, &f.client.address)]
+    );
 }

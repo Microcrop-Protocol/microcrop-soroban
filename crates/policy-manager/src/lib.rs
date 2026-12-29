@@ -196,6 +196,39 @@ pub struct ClaimCountIncremented {
     pub claims_in_window: u32,
 }
 
+/// `by` granted `role` to `who`. A role grant is a privilege change on the money path, so it
+/// must be observable without polling `has_role` for an address you already suspect. Mirrors
+/// `SettlementAdapter`, which has emitted these since it shipped.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RoleGranted {
+    #[topic]
+    pub role: Role,
+    #[topic]
+    pub who: Address,
+    pub by: Address,
+}
+
+/// `by` revoked `role` from `who`.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RoleRevoked {
+    #[topic]
+    pub role: Role,
+    #[topic]
+    pub who: Address,
+    pub by: Address,
+}
+
+/// `by` replaced this contract's WASM. The most powerful operation there is: it can change
+/// every rule the other events describe, so it must leave a mark of its own.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Upgraded {
+    pub by: Address,
+    pub new_wasm_hash: BytesN<32>,
+}
+
 #[contract]
 pub struct PolicyManager;
 
@@ -237,12 +270,24 @@ impl PolicyManager {
     pub fn grant_role(env: Env, caller: Address, role: Role, who: Address) {
         roles::require_role(&env, &caller, Role::Admin);
         roles::grant_role(&env, role, &who);
+        RoleGranted {
+            role,
+            who,
+            by: caller,
+        }
+        .publish(&env);
     }
 
     /// Revoke a role (ADMIN only).
     pub fn revoke_role(env: Env, caller: Address, role: Role, who: Address) {
         roles::require_role(&env, &caller, Role::Admin);
         roles::revoke_role(&env, role, &who);
+        RoleRevoked {
+            role,
+            who,
+            by: caller,
+        }
+        .publish(&env);
     }
 
     /// True if `who` holds `role` in this contract. READ-ONLY view, no auth required.
@@ -260,7 +305,13 @@ impl PolicyManager {
     /// Port of the UUPS `_authorizeUpgrade` path (UPGRADER only).
     pub fn upgrade(env: Env, caller: Address, new_wasm_hash: BytesN<32>) {
         roles::require_role(&env, &caller, Role::Upgrader);
-        env.deployer().update_current_contract_wasm(new_wasm_hash);
+        env.deployer()
+            .update_current_contract_wasm(new_wasm_hash.clone());
+        Upgraded {
+            by: caller,
+            new_wasm_hash,
+        }
+        .publish(&env);
     }
 
     // ---- domain logic ----
