@@ -9,6 +9,7 @@
 extern crate std;
 
 use soroban_sdk::{
+    contract, contractimpl, symbol_short,
     testutils::{
         storage::{Instance as _, Persistent as _},
         Address as _, AuthorizedFunction, AuthorizedInvocation, Events as _, Ledger as _, MockAuth,
@@ -18,7 +19,7 @@ use soroban_sdk::{
 };
 
 use microcrop_shared::{
-    errors::CommonError,
+    errors::{AdapterError, CommonError},
     ttl::{
         DAY_LEDGERS, KEEPER_TARGET_LEDGERS, NETWORK_MAX_ENTRY_TTL_LEDGERS, PENDING_TARGET_LEDGERS,
         SHARED_FLOOR_LEDGERS, USER_TARGET_LEDGERS,
@@ -55,8 +56,43 @@ fn env_with(env: Env) -> Env {
     env
 }
 
-/// An adapter bound to `pr` (a plain address standing in for the PayoutReceiver) with
-/// `funder` holding `Role::Funder`. Leaves `mock_all_auths` on.
+/// Minimal stand-in for `PayoutReceiver`. The bind-time handshake asks a candidate for its
+/// `settlement_adapter` and nothing else, so answering that one view is the whole contract.
+/// Constructed against an arbitrary adapter address so a receiver bound to a DIFFERENT
+/// adapter can be built too.
+#[contract]
+pub struct MockPayoutReceiver;
+
+#[contractimpl]
+impl MockPayoutReceiver {
+    pub fn __constructor(env: Env, settlement_adapter: Address) {
+        env.storage()
+            .instance()
+            .set(&symbol_short!("adapter"), &settlement_adapter);
+    }
+
+    pub fn settlement_adapter(env: Env) -> Address {
+        env.storage()
+            .instance()
+            .get(&symbol_short!("adapter"))
+            .unwrap()
+    }
+}
+
+/// A contract with no `settlement_adapter` entrypoint, for the "not a PayoutReceiver" case.
+#[contract]
+pub struct MockNotAReceiver;
+
+#[contractimpl]
+impl MockNotAReceiver {
+    pub fn ping(_env: Env) -> u32 {
+        1
+    }
+}
+
+/// An adapter bound to `pr`, a `MockPayoutReceiver` constructed against this adapter so it
+/// passes the bind-time handshake, with `funder` holding `Role::Funder`. Leaves
+/// `mock_all_auths` on.
 fn setup() -> F {
     setup_in(fresh_env())
 }
@@ -65,7 +101,7 @@ fn setup_in(env: Env) -> F {
     let admin = Address::generate(&env);
     let id = env.register(SettlementAdapter, (admin.clone(),));
     let c = SettlementAdapterClient::new(&env, &id);
-    let pr = Address::generate(&env);
+    let pr = env.register(MockPayoutReceiver, (id.clone(),));
     let org = Address::generate(&env);
     let funder = Address::generate(&env);
     env.mock_all_auths();
@@ -354,7 +390,7 @@ fn a_conflicting_replay_is_refused() {
 fn the_same_policy_id_from_a_rotated_receiver_is_a_distinct_obligation() {
     let f = setup();
     record(&f, 5);
-    let pr2 = Address::generate(&f.env);
+    let pr2 = f.env.register(MockPayoutReceiver, (f.id.clone(),));
     f.c.set_payout_receiver(&f.admin, &pr2);
     let ob =
         f.c.record_obligation(&pr2, &5, &f.org, &AMOUNT, &digest(&f.env, 0xD1));
@@ -612,7 +648,7 @@ fn set_payout_receiver_is_admin_only_signed_and_rotates_fail_closed() {
     record(&f, 1);
 
     let stranger = Address::generate(&f.env);
-    let pr2 = Address::generate(&f.env);
+    let pr2 = f.env.register(MockPayoutReceiver, (f.id.clone(),));
     contract_err(
         f.c.try_set_payout_receiver(&stranger, &pr2),
         CommonError::Unauthorized as u32,
@@ -647,12 +683,84 @@ fn set_payout_receiver_is_admin_only_signed_and_rotates_fail_closed() {
 }
 
 #[test]
+fn binding_an_account_is_refused_and_leaves_the_receiver_unchanged() {
+    let f = setup();
+    // A plain account has no contract instance to invoke. That host error is in the
+    // RECOVERABLE class: `try_` catches it, the `_` arm runs, and the adapter raises its own
+    // 509 rather than trapping (measured against soroban-env-host 27.0.1). Before the
+    // handshake this call SUCCEEDED, and the bound account could then call
+    // `record_obligation` from itself — an account signs for itself, so `require_auth` is
+    // satisfied — fabricating obligations of any amount against any org.
+    let account = Address::generate(&f.env);
+    contract_err(
+        f.c.try_set_payout_receiver(&f.admin, &account),
+        AdapterError::PayoutReceiverNotBound as u32,
+    );
+    assert_eq!(f.c.payout_receiver(), Some(f.pr.clone()));
+}
+
+#[test]
+fn binding_a_contract_that_is_not_a_payout_receiver_is_refused() {
+    let f = setup();
+    let not_a_receiver = f.env.register(MockNotAReceiver, ());
+    contract_err(
+        f.c.try_set_payout_receiver(&f.admin, &not_a_receiver),
+        AdapterError::PayoutReceiverNotBound as u32,
+    );
+    assert_eq!(f.c.payout_receiver(), Some(f.pr.clone()));
+}
+
+#[test]
+fn binding_a_receiver_bound_to_another_adapter_is_refused() {
+    let f = setup();
+    let other_adapter = Address::generate(&f.env);
+    let foreign = f.env.register(MockPayoutReceiver, (other_adapter,));
+    contract_err(
+        f.c.try_set_payout_receiver(&f.admin, &foreign),
+        AdapterError::PayoutReceiverNotBound as u32,
+    );
+    assert_eq!(f.c.payout_receiver(), Some(f.pr.clone()));
+}
+
+#[test]
+fn a_fresh_adapter_may_bind_a_receiver_that_still_names_the_old_adapter() {
+    // The documented adapter-swap flow: deploy a replacement adapter, bind the EXISTING
+    // receiver into it, then point the receiver at it. At the moment of binding the receiver
+    // still names the old adapter, so the strict handshake cannot apply to a first bind
+    // without deadlocking the swap. `PayoutReceiver::set_settlement_adapter` verifies the
+    // other direction and is the authoritative half.
+    let f = setup();
+    let fresh = f.env.register(SettlementAdapter, (f.admin.clone(),));
+    let fresh_c = SettlementAdapterClient::new(&f.env, &fresh);
+    assert_eq!(fresh_c.payout_receiver(), None);
+    fresh_c.set_payout_receiver(&f.admin, &f.pr);
+    assert_eq!(fresh_c.payout_receiver(), Some(f.pr.clone()));
+    // Still an account is refused, even on a first bind.
+    let fresh2 = f.env.register(SettlementAdapter, (f.admin.clone(),));
+    let fresh2_c = SettlementAdapterClient::new(&f.env, &fresh2);
+    let account = Address::generate(&f.env);
+    contract_err(
+        fresh2_c.try_set_payout_receiver(&f.admin, &account),
+        AdapterError::PayoutReceiverNotBound as u32,
+    );
+    assert_eq!(fresh2_c.payout_receiver(), None);
+}
+
+#[test]
+fn binding_a_receiver_that_names_this_adapter_succeeds() {
+    let f = setup();
+    let pr2 = f.env.register(MockPayoutReceiver, (f.id.clone(),));
+    f.c.set_payout_receiver(&f.admin, &pr2);
+    assert_eq!(f.c.payout_receiver(), Some(pr2));
+}
+
+#[test]
 fn the_first_binding_has_no_previous_receiver() {
     let env = fresh_env();
     let admin = Address::generate(&env);
     let id = env.register(SettlementAdapter, (admin.clone(),));
     let c = SettlementAdapterClient::new(&env, &id);
-    let pr = Address::generate(&env);
+    let pr = env.register(MockPayoutReceiver, (id.clone(),));
     env.mock_all_auths();
     c.set_payout_receiver(&admin, &pr);
     let expected = PayoutReceiverSet {
@@ -812,11 +920,61 @@ fn upgrade_is_refused_to_non_upgraders_and_without_a_signature() {
 // ============ 22. structural: no custody ============
 
 #[test]
-fn the_adapter_never_touches_a_token_or_calls_another_contract() {
+fn the_adapter_never_touches_a_token() {
+    // Custody is an absolute prohibition and is unaffected by the bind-time handshake: the
+    // adapter imports no token interface and performs no raw contract invocation.
     let src = include_str!("lib.rs");
-    for needle in ["token::", "TokenClient", "invoke_contract", "Client::new"] {
+    for needle in ["token::", "TokenClient", "invoke_contract"] {
         assert!(!src.contains(needle), "lib.rs must not contain `{needle}`");
     }
+}
+
+#[test]
+fn the_adapter_calls_out_only_for_the_bind_time_handshake() {
+    // This test used to forbid `Client::new` outright. The bind-time handshake in
+    // `set_payout_receiver` (audit 2026-12-29, chain R2) needs exactly one outbound call, so
+    // the prohibition is narrowed rather than dropped: ONE client, it is the PayoutReceiver's,
+    // and nothing on the obligation path calls out. If a second `Client::new` ever appears,
+    // this fails and the architecture decision gets re-made deliberately.
+    let src = include_str!("lib.rs");
+    assert_eq!(
+        src.matches("Client::new").count(),
+        1,
+        "the adapter may hold exactly one cross-contract client (the bind-time handshake)"
+    );
+    assert_eq!(src.matches("PayoutReceiverClient::new").count(), 1);
+
+    // The one client must sit INSIDE `set_payout_receiver`. Counting is not enough: a private
+    // helper holding the client and called from `record_obligation` would satisfy a count and
+    // the per-function slices below, because those only see literal text in the public bodies.
+    let bind = fn_body(src, "pub fn set_payout_receiver(");
+    assert!(
+        bind.contains("PayoutReceiverClient::new"),
+        "the one cross-contract client must be constructed in set_payout_receiver"
+    );
+
+    // The obligation path itself must stay call-free.
+    for f in [
+        "pub fn record_obligation(",
+        "pub fn mark_funded(",
+        "pub fn mark_settled(",
+    ] {
+        assert!(
+            !fn_body(src, f).contains("Client::new"),
+            "{f} must not call another contract"
+        );
+    }
+}
+
+/// Source of one `pub fn` body, from its signature to the next one (or end of file). Used by
+/// the structural tests only.
+fn fn_body<'a>(src: &'a str, sig: &str) -> &'a str {
+    let start = src
+        .find(sig)
+        .unwrap_or_else(|| panic!("{sig} not found in lib.rs"));
+    let rest = &src[start + sig.len()..];
+    let end = rest.find("\n    pub fn ").unwrap_or(rest.len());
+    &rest[..end]
 }
 
 // ============ 23. property test of the state machine ============

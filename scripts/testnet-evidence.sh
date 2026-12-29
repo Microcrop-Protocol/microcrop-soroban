@@ -337,6 +337,11 @@ lane_e() {
       --caller "$ADMIN" --adapter "$P_AD"
   # Adapter-2 bound to PayoutReceiver-E is accepted, and the replay is still refused (310).
   AD2="$(deploy e_adapter2 microcrop_settlement_adapter --admin "$ADMIN")"
+  # The bind-time handshake: an ACCOUNT cannot be bound as the PayoutReceiver (509). This is
+  # the mirror of the 328 refusal above. Run before the real bind, while AD2 is unbound, so it
+  # also covers the lax first-bind branch.
+  expect_err 509 e_neg_bind_account "$ADMIN_KEY" "$AD2" -- set_payout_receiver \
+      --payout_receiver "$ADMIN"
   step e_wire_adapter2_pr "$AD2" set_payout_receiver --payout_receiver "$PR"
   step e_swap_adapter     "$PR"  set_settlement_adapter --adapter "$AD2"
   expect_err 310 e_neg_replay_after_swap "$RELAYER_KEY" "$PR" -- submit_drought_determination \

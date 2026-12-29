@@ -33,8 +33,9 @@ pub trait IPolicyManager {
 }
 
 /// Client for `SettlementAdapter` — used by `PayoutReceiver` to record a verified payout
-/// obligation. The adapter holds no tokens and makes no calls; it is a ledger of what is
-/// owed and of attestations that it was funded and settled.
+/// obligation. The adapter holds no tokens and makes no call on the obligation path; it is a
+/// ledger of what is owed and of attestations that it was funded and settled. Its only
+/// outbound call is the bind-time handshake in `set_payout_receiver` (see `IPayoutReceiver`).
 #[contractclient(name = "SettlementAdapterClient")]
 pub trait ISettlementAdapter {
     /// Record the obligation for (`caller`, `policy_id`). Only the configured PayoutReceiver,
@@ -53,6 +54,17 @@ pub trait ISettlementAdapter {
     fn find_obligation(env: Env, payout_receiver: Address, policy_id: u64) -> Option<u64>;
     /// Permissionless: extend an open obligation's entries (no-op once Settled or absent).
     fn extend_obligation_ttl(env: Env, obligation_id: u64);
+}
+
+/// Client for `PayoutReceiver` — used by `SettlementAdapter` for the bind-time handshake
+/// only. `set_payout_receiver` accepts a candidate only if it names the calling adapter as
+/// its own `settlement_adapter`, which is the mirror of the check `PayoutReceiver` already
+/// performs in `set_settlement_adapter`. No other adapter -> receiver call exists.
+#[contractclient(name = "PayoutReceiverClient")]
+pub trait IPayoutReceiver {
+    /// The SettlementAdapter this contract records obligations in. Set at construction, so a
+    /// correctly deployed PayoutReceiver always answers.
+    fn settlement_adapter(env: Env) -> Address;
 }
 
 /// Client for `PolicyNft` — used by `PolicyManager` on activation (mint) and lifecycle

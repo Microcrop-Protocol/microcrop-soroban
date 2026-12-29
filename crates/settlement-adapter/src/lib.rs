@@ -13,8 +13,11 @@
 //! `PayoutReceiver::set_settlement_adapter`, without redeploying the PayoutReceiver.
 //!
 //! ## What it is not
-//! - It holds no tokens, imports no token interface and makes no cross-contract calls. The
-//!   `amount` of an obligation is a unit of account (USDC, 7dp base units), not a balance.
+//! - It holds no tokens and imports no token interface. The `amount` of an obligation is a
+//!   unit of account (USDC, 7dp base units), not a balance.
+//! - It makes exactly one cross-contract call, at bind time: `set_payout_receiver` asks the
+//!   candidate for its `settlement_adapter` and refuses anything that does not name this
+//!   adapter (509). Nothing on the obligation path calls out.
 //! - `Funded` and `Settled` are ATTESTATIONS, not proof of payment. Only the `Funder` role
 //!   makes them. The org is the party that owes the money, so letting it mark its own
 //!   obligation settled would be a self-waive (and, once an org held a real key, it could race
@@ -60,6 +63,7 @@ use soroban_sdk::{
 
 use microcrop_shared::{
     errors::{AdapterError, CommonError},
+    interfaces::PayoutReceiverClient,
     roles, ttl,
     types::{Obligation, ObligationStatus, Role},
 };
@@ -185,11 +189,44 @@ impl SettlementAdapter {
     pub fn set_payout_receiver(env: Env, caller: Address, payout_receiver: Address) {
         ttl::touch_contract(&env);
         roles::require_role(&env, &caller, Role::Admin);
-        if payout_receiver == env.current_contract_address() {
+        let this = env.current_contract_address();
+        if payout_receiver == this {
             panic_with_error!(&env, AdapterError::InvalidPayoutReceiver);
         }
         let s = env.storage().instance();
         let previous: Option<Address> = s.get(&DataKey::PayoutReceiver);
+        // Handshake (audit 2026-12-29, chain R2). Without it Admin could bind an ACCOUNT it
+        // controls and then call `record_obligation` from it directly — an account signs for
+        // itself, so `caller.require_auth()` is satisfied — writing fabricated obligations
+        // against any org, complete with genuine `ObligationRecorded` events. Asking the
+        // candidate for its `settlement_adapter` makes that impossible: an account has no
+        // such entrypoint. `try_` keeps a contract without the entrypoint at 509 rather than
+        // an opaque host error.
+        //
+        // The STRENGTH of the check depends on whether this adapter is already live:
+        //
+        // - Rotating the receiver on a live adapter (`previous.is_some()`): the candidate
+        //   must already name this adapter. A replacement receiver is constructed against the
+        //   adapter it will serve, so it can.
+        // - First bind on a fresh adapter (`previous.is_none()`): it cannot name us yet. The
+        //   receiver stores its adapter at construction and a replacement adapter is deployed
+        //   AFTER the receiver exists, so the documented swap flow is
+        //   `new_adapter.set_payout_receiver(receiver)` and only then
+        //   `receiver.set_settlement_adapter(new_adapter)` — which verifies the other
+        //   direction and is the authoritative half. Requiring the strict form here would
+        //   deadlock it: each side would wait for the other to move first.
+        //
+        // This closes accidental misbinding and the bind-an-account form. It does NOT defeat
+        // a compromised Admin, who can deploy a contract that answers with whatever this
+        // check wants. Only multisig + timelock on Admin closes that (chain R1).
+        match PayoutReceiverClient::new(&env, &payout_receiver).try_settlement_adapter() {
+            Ok(Ok(named)) => {
+                if previous.is_some() && named != this {
+                    panic_with_error!(&env, AdapterError::PayoutReceiverNotBound);
+                }
+            }
+            _ => panic_with_error!(&env, AdapterError::PayoutReceiverNotBound),
+        }
         s.set(&DataKey::PayoutReceiver, &payout_receiver);
         PayoutReceiverSet {
             previous,

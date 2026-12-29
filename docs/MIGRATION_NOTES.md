@@ -97,8 +97,12 @@ Non-custodial obligation ledger (§11). `record_obligation` only by the bound Pa
 (address check + its auth); `mark_funded` / `mark_settled` by `Role::Funder` (7) only (the
 org that owes the obligation cannot mark it); `set_payout_receiver`, `grant_role`,
 `revoke_role` = `Admin` (grants and revocations emit `RoleGranted` / `RoleRevoked`);
-`upgrade` = `Upgrader`. Holds no tokens, makes no cross-contract calls, no pause. Errors
-500..=508.
+`upgrade` = `Upgrader`. Holds no tokens and no pause. One cross-contract call, at bind time
+only: `set_payout_receiver` asks the candidate for its `settlement_adapter` and refuses
+anything that cannot answer (509) — strictly requiring this adapter's address once a receiver
+is already bound, and merely requiring a contract on the first bind, because a replacement
+adapter is deployed after the receiver exists and a strict-always check would deadlock the
+documented swap flow. The obligation path calls nothing. Errors 500..=509.
 
 <details><summary>Treasury port as it was (Treasury-era deployments only)</summary>
 
@@ -687,8 +691,9 @@ premium proof stays off-chain, the M-Pesa reference); the USDC SAC everywhere.
 included), `NoPendingClaim` 319 (variant kept, never raised), `PolicyStatus` ordinal 5
 (`ClaimPending`; the backend keeps it for decoding legacy deployments), `Role` 3 (`Payout`;
 variant kept). New: `Role::Funder = 7`, `ObligationStatus {Owed 0, Funded 1, Settled 2}`,
-`PayoutError` 328/329, `AdapterError` 500..=508 (508 `CounterOverflow`, unreachable, replaces
-two bare panics). All pinned by `shared/src/abi_tests.rs`.
+`PayoutError` 328/329, `AdapterError` 500..=509 (508 `CounterOverflow`, unreachable, replaces
+two bare panics; 509 `PayoutReceiverNotBound`, the bind-time handshake). All pinned by
+`shared/src/abi_tests.rs`.
 
 **Testnet-only fixture.** `crates/testnet-policy-fixture` (`TestnetPolicyFixture`) implements
 the `IPolicyManager` methods the PayoutReceiver calls; its admin injects policy state with
