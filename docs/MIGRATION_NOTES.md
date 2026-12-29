@@ -754,9 +754,15 @@ partner payment needs a real payout.
    previous value, since changing it invalidates every signature the PKP produces against the
    old one) on PayoutReceiver; `upgrade` emits `Upgraded` with the new WASM hash on all three
    upgradeable contracts. PolicyNft has no `pause` and no `upgrade`. The events are declared
-   per contract rather than in `shared/roles.rs`: `#[contractevent]` binds a struct to the
-   emitting contract's own topic namespace, and a shared helper cannot publish on another
-   contract's behalf.
+   per contract rather than in `shared/roles.rs`, for two reasons that are NOT "a shared helper
+   cannot publish" — it can: `#[contractevent]` topics are `[snake_case(struct name), #[topic]
+   fields…]` with no contract namespace, and `publish` attributes the event to whichever
+   contract is executing, so a helper inlined into the caller would emit correctly. The real
+   reasons are that the spec entry is a `#[link_section = "contractspecv0"]` static emitted in
+   the DECLARING crate, so declaring in `shared` would make each contract's embedded spec
+   depend on linker retention of a static from an rlib; and the four contracts do not have a
+   uniform set (PolicyNft has no `pause`, no `upgrade` and no Upgrader), so one helper would
+   misrepresent them.
 3. `upgrade` refusal tests exist for PolicyManager, PayoutReceiver and the adapter. The
    happy path is covered only by the `#[ignore]`d `wasm_lane_full_flow`: the Upgrader swaps
    each of the three to a different WASM hash (the unoptimized build of the same code) and
